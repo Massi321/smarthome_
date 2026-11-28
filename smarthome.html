@@ -81,6 +81,10 @@ ul.events{list-style:none;margin:0;padding:0}
 #lightbox{position:fixed;inset:0;z-index:50;background:rgba(0,0,0,.88);display:flex;align-items:center;justify-content:center;padding:16px;cursor:pointer}
 #lightbox[hidden]{display:none}
 #lightbox img{max-width:100%;max-height:100%;border-radius:8px}
+.loginform{display:grid;gap:10px;max-width:420px;margin-bottom:14px}
+.loginform[hidden]{display:none}
+.loginform input{font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+.loginform input:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
 @media (prefers-reduced-motion:no-preference){.tile{transition:background .2s,color .2s}}
 </style>
 </head>
@@ -91,8 +95,16 @@ ul.events{list-style:none;margin:0;padding:0}
       <p class="time" id="clock">--:--</p>
       <p class="date" id="date"></p>
     </div>
-    <button class="theme" id="themeBtn" type="button">Design wechseln</button>
+    <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="theme" id="loginBtn" type="button">Anmelden</button><button class="theme" id="themeBtn" type="button">Design wechseln</button></div>
   </header>
+  <form class="card loginform" id="loginForm" hidden>
+    <h2 style="margin:0">Anmelden</h2>
+    <input id="loginMail" type="email" autocomplete="username" placeholder="E-Mail" aria-label="E-Mail" required>
+    <input id="loginPw" type="password" autocomplete="current-password" placeholder="Passwort" aria-label="Passwort" required>
+    <button class="theme" type="submit">Anmelden</button>
+    <p class="note" id="loginMsg" style="margin:0"></p>
+  </form>
+  <p class="note" id="cloudStatus" style="margin:0 0 14px">Nur lokal gespeichert. Melde dich an, um PC und iPhone abzugleichen.</p>
 
   <div class="grid">
     <section class="card weather wide" aria-label="Wetter">
@@ -179,7 +191,7 @@ ul.events{list-style:none;margin:0;padding:0}
   var saveState={};
   try{saveState=JSON.parse(store.get('devices')||'{}')||{}}catch(e){saveState={}}
   var box=document.getElementById('devices');
-  function persist(){store.set('devlist',JSON.stringify(devices));store.set('devices',JSON.stringify(saveState))}
+  function persist(){store.set('devlist',JSON.stringify(devices));store.set('devices',JSON.stringify(saveState));pushState()}
   function render(){
     Array.prototype.slice.call(box.querySelectorAll('.tile')).forEach(function(n){n.remove()});
     devices.forEach(function(d){
@@ -212,8 +224,8 @@ ul.events{list-style:none;margin:0;padding:0}
   var val=h.querySelector('.val');
   function drawT(){val.textContent=temp.toFixed(1).replace('.',',')+'°'}
   var btns=h.querySelectorAll('.step');
-  btns[0].addEventListener('click',function(){temp=Math.max(10,temp-0.5);store.set('heat',temp);drawT()});
-  btns[1].addEventListener('click',function(){temp=Math.min(28,temp+0.5);store.set('heat',temp);drawT()});
+  btns[0].addEventListener('click',function(){temp=Math.max(10,temp-0.5);store.set('heat',temp);drawT();pushState()});
+  btns[1].addEventListener('click',function(){temp=Math.min(28,temp+0.5);store.set('heat',temp);drawT();pushState()});
   drawT();box.appendChild(h);heatEl=h;
 
   /* Termine: eigene Liste, im Browser gespeichert */
@@ -230,7 +242,7 @@ ul.events{list-style:none;margin:0;padding:0}
     if(iso===isoOf(tom))return 'Morgen';
     return new Date(iso+'T12:00').toLocaleDateString('de-DE',{weekday:'short',day:'2-digit',month:'2-digit'});
   }
-  function saveEvents(){store.set('events',JSON.stringify(events))}
+  function saveEvents(){store.set('events',JSON.stringify(events));pushState()}
   function renderEvents(){
     evBox.innerHTML='';
     var today=isoToday();
@@ -285,7 +297,7 @@ ul.events{list-style:none;margin:0;padding:0}
     try{
       var rq=indexedDB.open('dashboard',1);
       rq.onupgradeneeded=function(){rq.result.createObjectStore('photos',{keyPath:'id'})};
-      rq.onsuccess=function(){db=rq.result;cb()};
+      rq.onsuccess=function(){db=rq.result;cb();syncPhotos()};
       rq.onerror=photoFail;
     }catch(e){photoFail()}
   }
@@ -310,7 +322,7 @@ ul.events{list-style:none;margin:0;padding:0}
         im.addEventListener('click',function(){
           if(photoEdit){
             var tx=db.transaction('photos','readwrite');
-            tx.objectStore('photos').delete(ph.id);tx.oncomplete=renderPhotos;
+            if(cloud)cloud.delPhoto(ph.id);tx.objectStore('photos').delete(ph.id);tx.oncomplete=renderPhotos;
           }else{
             document.getElementById('lbImg').src=ph.data;
             document.getElementById('lightbox').hidden=false;
@@ -325,11 +337,11 @@ ul.events{list-style:none;margin:0;padding:0}
     rd.onload=function(){
       var img=new Image();
       img.onload=function(){
-        var sc=Math.min(1,1000/Math.max(img.width,img.height));
+        var sc=Math.min(1,900/Math.max(img.width,img.height));
         var c=document.createElement('canvas');
         c.width=Math.round(img.width*sc);c.height=Math.round(img.height*sc);
         c.getContext('2d').drawImage(img,0,0,c.width,c.height);
-        cb(c.toDataURL('image/jpeg',0.8));
+        cb(c.toDataURL('image/jpeg',0.75));
       };
       img.onerror=function(){cb(null)};
       img.src=rd.result;
@@ -355,7 +367,7 @@ ul.events{list-style:none;margin:0;padding:0}
       shrink(f,function(data){
         if(!data){failed++;done();return}
         var tx=db.transaction('photos','readwrite');
-        tx.objectStore('photos').put({id:Date.now()+i,data:data});
+        var np={id:Date.now()+i,data:data};if(cloud)cloud.addPhoto(np);tx.objectStore('photos').put(np);
         tx.oncomplete=done;tx.onerror=function(){failed++;done()};
       });
     });
@@ -396,10 +408,118 @@ ul.events{list-style:none;margin:0;padding:0}
       if(!g.results||!g.results.length){wNote.textContent='Ort nicht gefunden. Versuch einen anderen Namen.';return}
       var r0=g.results[0];
       var l={lat:r0.latitude,lon:r0.longitude,name:r0.name};
-      store.set('wloc',JSON.stringify(l));showWeather(l);
+      store.set('wloc',JSON.stringify(l));loc=l;pushState();showWeather(l);
     }).catch(function(){wNote.textContent='Ortssuche fehlgeschlagen. Bist du online?'});
   });
+  /* Cloud-Abgleich (Firebase). Ohne Anmeldung bleibt alles lokal. */
+  var cloud=null,remotePhotos=null;
+  var cStatus=document.getElementById('cloudStatus'),loginBtn=document.getElementById('loginBtn');
+  var loginForm=document.getElementById('loginForm'),loginMsg=document.getElementById('loginMsg');
+  function setStatus(t){cStatus.textContent=t}
+  function pushState(){
+    if(!cloud)return;
+    var o={devlist:devices,devices:saveState,events:events,heat:temp};
+    if(loc&&loc.lat!=null)o.wloc=loc;
+    cloud.push(o);
+  }
+  function applyState(o){
+    if(Array.isArray(o.devlist)){devices=o.devlist;store.set('devlist',JSON.stringify(devices))}
+    if(o.devices&&typeof o.devices==='object'){saveState=o.devices;store.set('devices',JSON.stringify(saveState))}
+    if(Array.isArray(o.events)){events=o.events;store.set('events',JSON.stringify(events))}
+    if(typeof o.heat==='number'){temp=o.heat;store.set('heat',String(temp));drawT()}
+    if(o.wloc&&o.wloc.lat!=null){loc=o.wloc;store.set('wloc',JSON.stringify(loc));showWeather(loc)}
+    render();renderEvents();
+  }
+  function syncPhotos(){
+    var list=remotePhotos;
+    if(!list||!db)return;
+    allPhotos(function(local){
+      var remoteIds={},localIds={};
+      list.forEach(function(p){remoteIds[p.id]=1});
+      local.forEach(function(p){localIds[p.id]=1});
+      var migrated=store.get('photosMigrated')==='1';
+      var tx=db.transaction('photos','readwrite');
+      var os=tx.objectStore('photos');
+      list.forEach(function(p){if(!localIds[p.id])os.put({id:p.id,data:p.data})});
+      local.forEach(function(p){
+        if(!remoteIds[p.id]){
+          if(!migrated&&cloud)cloud.addPhoto(p);else os.delete(p.id);
+        }
+      });
+      tx.oncomplete=function(){store.set('photosMigrated','1');renderPhotos()};
+    });
+  }
+  window.DASH={
+    applyState:applyState,
+    applyPhotos:function(list){remotePhotos=list;syncPhotos()},
+    pushNow:pushState,
+    setStatus:setStatus,
+    setCloud:function(c){
+      cloud=c;
+      loginBtn.textContent=c?'Abmelden':'Anmelden';
+      if(c){loginForm.hidden=true;setStatus('Angemeldet. Deine Daten werden zwischen deinen Geräten abgeglichen.')}
+      else setStatus('Nur lokal gespeichert. Melde dich an, um PC und iPhone abzugleichen.');
+    }
+  };
+  loginBtn.addEventListener('click',function(){
+    if(cloud){if(window.DASH.logout)window.DASH.logout();return}
+    loginForm.hidden=!loginForm.hidden;
+  });
+  loginForm.addEventListener('submit',function(e){
+    e.preventDefault();
+    if(!window.DASH.login){loginMsg.textContent='Firebase konnte nicht geladen werden. Bist du online?';return}
+    loginMsg.textContent='Melde an ...';
+    window.DASH.login(document.getElementById('loginMail').value.trim(),document.getElementById('loginPw').value)
+    .then(function(){loginMsg.textContent='';document.getElementById('loginPw').value=''})
+    .catch(function(err){
+      var c=err&&err.code;
+      if(c==='auth/invalid-credential'||c==='auth/wrong-password'||c==='auth/user-not-found'||c==='auth/invalid-email')loginMsg.textContent='E-Mail oder Passwort stimmt nicht.';
+      else if(c==='auth/unauthorized-domain')loginMsg.textContent='Diese Domain ist in Firebase nicht freigegeben.';
+      else loginMsg.textContent='Anmeldung fehlgeschlagen ('+(c||'unbekannt')+').';
+    });
+  });
 })();
+</script>
+<script type="module">
+import {initializeApp} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+import {getAuth,onAuthStateChanged,signInWithEmailAndPassword,signOut} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import {getFirestore,doc,setDoc,deleteDoc,onSnapshot,collection,query,orderBy,limit} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+
+const D=window.DASH;
+const app=initializeApp({
+  apiKey:"AIzaSyA-PUsrfkcYfVs1PPvOEms_MMAwF3K3ZRM",
+  authDomain:"smarthome-massi.firebaseapp.com",
+  projectId:"smarthome-massi",
+  storageBucket:"smarthome-massi.firebasestorage.app",
+  messagingSenderId:"29912344566",
+  appId:"1:29912344566:web:4366d920924514734f09d7"
+});
+const auth=getAuth(app),fs=getFirestore(app);
+D.login=(m,p)=>signInWithEmailAndPassword(auth,m,p);
+D.logout=()=>signOut(auth);
+
+let unsubs=[];
+function fail(e){
+  const c=e&&e.code;
+  D.setStatus(c==='permission-denied'?'Keine Berechtigung. Prüfe die Regeln in Firestore.':'Abgleich-Fehler ('+(c||'unbekannt')+').');
+}
+onAuthStateChanged(auth,user=>{
+  unsubs.forEach(f=>f());unsubs=[];
+  if(!user){D.setCloud(null);return}
+  const sref=doc(fs,'dashboard','state');
+  D.setCloud({
+    push:o=>setDoc(sref,o,{merge:true}).catch(fail),
+    addPhoto:p=>setDoc(doc(fs,'photos',String(p.id)),{id:p.id,data:p.data,ts:p.id}).catch(fail),
+    delPhoto:id=>deleteDoc(doc(fs,'photos',String(id))).catch(fail)
+  });
+  unsubs.push(onSnapshot(sref,s=>{
+    if(s.metadata.hasPendingWrites)return;
+    if(!s.exists())D.pushNow();else D.applyState(s.data());
+  },fail));
+  unsubs.push(onSnapshot(query(collection(fs,'photos'),orderBy('ts','desc'),limit(30)),s=>{
+    D.applyPhotos(s.docs.map(d=>d.data()));
+  },fail));
+});
 </script>
 </body>
 </html>
