@@ -77,6 +77,10 @@ ul.events{list-style:none;margin:0;padding:0}
 .calform{flex-wrap:wrap}
 .calform input{flex:1 1 120px}
 .calform #calTitle{flex:2 1 100%}
+.photos img{width:100%;aspect-ratio:1;object-fit:cover;border-radius:10px;display:block;cursor:pointer}
+#lightbox{position:fixed;inset:0;z-index:50;background:rgba(0,0,0,.88);display:flex;align-items:center;justify-content:center;padding:16px;cursor:pointer}
+#lightbox[hidden]{display:none}
+#lightbox img{max-width:100%;max-height:100%;border-radius:8px}
 @media (prefers-reduced-motion:no-preference){.tile{transition:background .2s,color .2s}}
 </style>
 </head>
@@ -128,12 +132,14 @@ ul.events{list-style:none;margin:0;padding:0}
     </section>
 
     <section class="card" aria-label="Fotos">
-      <h2>Fotos</h2>
-      <div class="photos"><div></div><div></div><div></div><div></div><div></div><div></div></div>
-      <p class="note">Platzhalter. Hier landet später dein verknüpftes Album.</p>
+      <div class="head"><h2>Fotos</h2><div style="display:flex;gap:8px"><button class="theme" id="photoEdit" type="button">Bearbeiten</button><button class="theme" id="photoAdd" type="button">Hinzufügen</button></div></div>
+      <input id="photoIn" type="file" accept="image/*" multiple hidden>
+      <div class="photos" id="photos"></div>
+      <p class="note" id="photoNote">Fotos werden geladen ...</p>
     </section>
   </div>
 </main>
+<div id="lightbox" role="dialog" aria-label="Foto groß anzeigen" hidden><img id="lbImg" alt="Foto"></div>
 
 <script>
 (function(){
@@ -270,6 +276,95 @@ ul.events{list-style:none;margin:0;padding:0}
     saveEvents();document.getElementById('calTitle').value='';renderEvents();
   });
   renderEvents();
+
+  /* Fotos: im Browser gespeichert (IndexedDB), auf 1000 px verkleinert */
+  var photoEdit=false,db=null;
+  var pBox=document.getElementById('photos'),pNote=document.getElementById('photoNote');
+  function photoFail(){pNote.textContent='Fotos können in diesem Browser nicht gespeichert werden.'}
+  function openDb(cb){
+    try{
+      var rq=indexedDB.open('dashboard',1);
+      rq.onupgradeneeded=function(){rq.result.createObjectStore('photos',{keyPath:'id'})};
+      rq.onsuccess=function(){db=rq.result;cb()};
+      rq.onerror=photoFail;
+    }catch(e){photoFail()}
+  }
+  function allPhotos(cb){
+    var out=[];
+    var tx=db.transaction('photos','readonly');
+    tx.objectStore('photos').openCursor().onsuccess=function(ev){
+      var c=ev.target.result;
+      if(c){out.push(c.value);c.continue()}else cb(out);
+    };
+  }
+  function renderPhotos(){
+    if(!db)return;
+    allPhotos(function(list){
+      list.sort(function(a,b){return b.id-a.id});
+      pBox.innerHTML='';
+      if(!list.length){pNote.textContent='Noch keine Fotos. Tippe auf Hinzufügen. Sie bleiben nur auf diesem Gerät.';return}
+      pNote.textContent=photoEdit?'Tippe ein Foto an, um es zu entfernen.':'Fotos bleiben nur auf diesem Gerät gespeichert.';
+      list.slice(0,photoEdit?60:6).forEach(function(ph){
+        var im=document.createElement('img');
+        im.src=ph.data;im.alt='Foto';
+        im.addEventListener('click',function(){
+          if(photoEdit){
+            var tx=db.transaction('photos','readwrite');
+            tx.objectStore('photos').delete(ph.id);tx.oncomplete=renderPhotos;
+          }else{
+            document.getElementById('lbImg').src=ph.data;
+            document.getElementById('lightbox').hidden=false;
+          }
+        });
+        pBox.appendChild(im);
+      });
+    });
+  }
+  function shrink(file,cb){
+    var rd=new FileReader();
+    rd.onload=function(){
+      var img=new Image();
+      img.onload=function(){
+        var sc=Math.min(1,1000/Math.max(img.width,img.height));
+        var c=document.createElement('canvas');
+        c.width=Math.round(img.width*sc);c.height=Math.round(img.height*sc);
+        c.getContext('2d').drawImage(img,0,0,c.width,c.height);
+        cb(c.toDataURL('image/jpeg',0.8));
+      };
+      img.onerror=function(){cb(null)};
+      img.src=rd.result;
+    };
+    rd.onerror=function(){cb(null)};
+    rd.readAsDataURL(file);
+  }
+  var photoIn=document.getElementById('photoIn');
+  document.getElementById('photoAdd').addEventListener('click',function(){photoIn.click()});
+  photoIn.addEventListener('change',function(){
+    var files=Array.prototype.slice.call(photoIn.files||[]);
+    if(!files.length||!db)return;
+    pNote.textContent='Speichere ...';
+    var left=files.length,failed=0;
+    function done(){
+      left--;
+      if(left===0){
+        photoIn.value='';renderPhotos();
+        if(failed)setTimeout(function(){pNote.textContent=failed+' Datei(en) konnten nicht gelesen werden (am besten JPG oder PNG).'},300);
+      }
+    }
+    files.forEach(function(f,i){
+      shrink(f,function(data){
+        if(!data){failed++;done();return}
+        var tx=db.transaction('photos','readwrite');
+        tx.objectStore('photos').put({id:Date.now()+i,data:data});
+        tx.oncomplete=done;tx.onerror=function(){failed++;done()};
+      });
+    });
+  });
+  document.getElementById('photoEdit').addEventListener('click',function(){
+    photoEdit=!photoEdit;this.textContent=photoEdit?'Fertig':'Bearbeiten';renderPhotos();
+  });
+  document.getElementById('lightbox').addEventListener('click',function(){this.hidden=true});
+  openDb(renderPhotos);
 
   /* Wetter (Open-Meteo, ohne Anmeldung) */
   var codes={0:'Klar',1:'Überwiegend klar',2:'Leicht bewölkt',3:'Bedeckt',45:'Nebel',48:'Nebel',51:'Nieselregen',53:'Nieselregen',55:'Nieselregen',61:'Regen',63:'Regen',65:'Starker Regen',71:'Schnee',73:'Schnee',75:'Starker Schnee',80:'Schauer',81:'Schauer',82:'Starke Schauer',95:'Gewitter',96:'Gewitter',99:'Gewitter'};
